@@ -701,11 +701,127 @@ public class DataBinderTests {
 	}
 
 	@Test  // gh-28147
-	public void testSetDisallowedFieldsStoresCanonicalLowercasePatterns() {
+	public void testSetDisallowedFieldsStoresCanonicalPatterns() {
 		DataBinder binder = new DataBinder(new TestBean());
 		binder.setDisallowedFields("Age", "SomeMap['KEY3']", "SPOUSE.*");
 
-		assertArrayEquals(new String[] {"age", "somemap[key3]", "spouse.*"}, binder.getDisallowedFields());
+		assertArrayEquals(new String[] {"Age", "SomeMap[KEY3]", "SPOUSE.*"}, binder.getDisallowedFields());
+	}
+
+	@Test  // CVE-2025-22233
+	public void testDisallowedFieldPatternMatchesIgnoreCase() {
+		DataBinder binder = new DataBinder(new TestBean());
+		binder.setDisallowedFields("spouse.*");
+
+		assertFalse("SPOUSE.NAME must be disallowed", binder.isAllowed("SPOUSE.NAME"));
+		assertFalse("Spouse.Name must be disallowed", binder.isAllowed("Spouse.Name"));
+		assertFalse("spouse.name must be disallowed", binder.isAllowed("spouse.name"));
+	}
+
+	@Test  // CVE-2025-22233
+	public void testGetDisallowedFieldsPreservesOriginalCase() {
+		DataBinder binder = new DataBinder(new TestBean());
+		binder.setDisallowedFields("Name", "SPOUSE.*");
+
+		String[] fields = binder.getDisallowedFields();
+		assertEquals("Name", fields[0]);
+		assertEquals("SPOUSE.*", fields[1]);
+	}
+
+	@Test  // CVE-2025-22233
+	public void testDisallowedFieldPatternsMatchUnicodeCaseVariants() {
+		DataBinder binder = new DataBinder(new IdentityBean());
+		binder.setDisallowedFields("IBAN", "SSN", "id");
+
+		// LATIN SMALL LETTER DOTLESS I (U+0131) upper-cases to 'I'
+		assertFalse("dotless i variant must be disallowed", binder.isAllowed("ıBAN"));
+		// LATIN SMALL LETTER LONG S (U+017F) upper-cases to 'S'
+		assertFalse("long s variant must be disallowed", binder.isAllowed("ſSN"));
+		// LATIN CAPITAL LETTER I WITH DOT ABOVE (U+0130) lower-cases to 'i'
+		assertFalse("dotted capital I variant must be disallowed", binder.isAllowed("İd"));
+		assertTrue("unrelated field must still be allowed", binder.isAllowed("name"));
+	}
+
+	@Test  // CVE-2025-22233
+	public void testDisallowedWildcardPatternsMatchIgnoreCase() {
+		DataBinder binder = new DataBinder(new IdentityBean());
+
+		binder.setDisallowedFields("IB*");
+		assertFalse(binder.isAllowed("ıBAN"));
+		assertFalse(binder.isAllowed("iban"));
+		assertTrue(binder.isAllowed("name"));
+
+		binder.setDisallowedFields("*BAN");
+		assertFalse(binder.isAllowed("ıban"));
+		assertFalse(binder.isAllowed("Iban"));
+		assertTrue(binder.isAllowed("ba"));
+		assertTrue(binder.isAllowed("bank"));
+
+		binder.setDisallowedFields("*Ba*");
+		assertFalse(binder.isAllowed("ıBAN"));
+		assertFalse(binder.isAllowed("iban"));
+		assertTrue(binder.isAllowed("name"));
+
+		binder.setDisallowedFields("s*N");
+		assertFalse(binder.isAllowed("ſSN"));
+		assertFalse(binder.isAllowed("Ssn"));
+		assertTrue(binder.isAllowed("ssa"));
+
+		binder.setDisallowedFields("*");
+		assertFalse(binder.isAllowed("İd"));
+	}
+
+	@Test  // CVE-2025-22233
+	public void testBindingWithDisallowedFieldsCannotBeBypassedWithUnicodeCaseVariants() throws Exception {
+		Locale original = Locale.getDefault();
+		try {
+			Locale.setDefault(Locale.US);
+			IdentityBean bean = new IdentityBean();
+			DataBinder binder = new DataBinder(bean);
+			binder.setDisallowedFields("IBAN", "SSN");
+			MutablePropertyValues pvs = new MutablePropertyValues();
+			pvs.add("name", "Rod");
+			pvs.add("ıBAN", "DE00 0000 0000 0000 0000 00");
+			pvs.add("ſSN", "000-00-0000");
+
+			binder.bind(pvs);
+			binder.close();
+			assertEquals("changed name correctly", "Rod", bean.getName());
+			assertNull("did not bind disallowed IBAN field", bean.getIBAN());
+			assertNull("did not bind disallowed SSN field", bean.getSSN());
+			String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
+			assertEquals(2, disallowedFields.length);
+			assertTrue(ObjectUtils.containsElement(disallowedFields, "ıBAN"));
+			assertTrue(ObjectUtils.containsElement(disallowedFields, "ſSN"));
+		}
+		finally {
+			Locale.setDefault(original);
+		}
+	}
+
+	@Test  // CVE-2025-22233
+	public void testBindingWithDisallowedFieldsCannotBeBypassedInTurkishLocale() throws Exception {
+		Locale original = Locale.getDefault();
+		try {
+			Locale.setDefault(new Locale("tr", "TR"));
+			IdentityBean bean = new IdentityBean();
+			DataBinder binder = new DataBinder(bean);
+			binder.setDisallowedFields("id");
+			MutablePropertyValues pvs = new MutablePropertyValues();
+			pvs.add("name", "Rod");
+			pvs.add("İd", "42");
+
+			binder.bind(pvs);
+			binder.close();
+			assertEquals("changed name correctly", "Rod", bean.getName());
+			assertNull("did not bind disallowed id field", bean.getId());
+			String[] disallowedFields = binder.getBindingResult().getSuppressedFields();
+			assertEquals(1, disallowedFields.length);
+			assertEquals("İd", disallowedFields[0]);
+		}
+		finally {
+			Locale.setDefault(original);
+		}
 	}
 
 	@Test  // CVE-2024-38820
@@ -716,7 +832,7 @@ public class DataBinderTests {
 			DataBinder binder = new DataBinder(new TestBean());
 			binder.setDisallowedFields("JEDI", "SOMEINTARRAY", "SPOUSE.*");
 
-			assertArrayEquals(new String[] {"jedi", "someintarray", "spouse.*"}, binder.getDisallowedFields());
+			assertArrayEquals(new String[] {"JEDI", "SOMEINTARRAY", "SPOUSE.*"}, binder.getDisallowedFields());
 		}
 		finally {
 			Locale.setDefault(original);
@@ -2034,6 +2150,51 @@ public class DataBinderTests {
 
 		public void setIntegerList(List<Integer> integerList) {
 			this.integerList = integerList;
+		}
+	}
+
+
+	@SuppressWarnings("unused")
+	private static class IdentityBean {
+
+		private String id;
+
+		private String name;
+
+		private String iban;
+
+		private String ssn;
+
+		public String getId() {
+			return id;
+		}
+
+		public void setId(String id) {
+			this.id = id;
+		}
+
+		public String getName() {
+			return name;
+		}
+
+		public void setName(String name) {
+			this.name = name;
+		}
+
+		public String getIBAN() {
+			return iban;
+		}
+
+		public void setIBAN(String iban) {
+			this.iban = iban;
+		}
+
+		public String getSSN() {
+			return ssn;
+		}
+
+		public void setSSN(String ssn) {
+			this.ssn = ssn;
 		}
 	}
 
